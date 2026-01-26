@@ -1,0 +1,29 @@
+{
+  "SAVE_DIR": "xml",
+  "ONLY_UNSEEN": true,
+  "MARK_SEEN": true,
+  "FROM_DATE": "2026-01-01",
+
+  "ACCOUNTS": [
+    {
+      "IMAP_HOST": "imap.gmail.com",
+      "IMAP_USER": "first_account@gmail.com",
+      "IMAP_PASS": "PUT_APP_PASSWORD_HERE",
+      "IMAP_FOLDER": "INBOX",
+      "ALLOWED_SENDERS": [
+        "gmail1@mail.bancaintesa.rs",
+        "gmail2@raiffeisenbank.rs"
+      ]
+    },
+    {
+      "IMAP_HOST": "imap.gmail.com",
+      "IMAP_USER": "second_account@gmail.com",
+      "IMAP_PASS": "PUT_APP_PASSWORD_HERE",
+      "IMAP_FOLDER": "INBOX",
+      "ALLOWED_SENDERS": [
+        "neko@druga-firma.com",
+        "noreply@druga-banka.rs"
+      ]
+    }
+  ]
+}

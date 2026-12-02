@@ -2,10 +2,10 @@
 
 
 a = Analysis(
-    ['C:\\Users\\PC\\Desktop\\XML_downloader\\untitled\\XML_down\\download_xml_from_config.py'],
+    ['C:/Users/PC/Desktop/xml-mail-downloader-main/xml-mail-downloader-main/XML_down/app_web.py'],
     pathex=[],
     binaries=[],
-    datas=[('C:\\Users\\PC\\Desktop\\XML_downloader\\untitled\\XML_down\\config_template.json', '.')],
+    datas=[],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

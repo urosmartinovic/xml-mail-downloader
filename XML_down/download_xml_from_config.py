@@ -7,12 +7,9 @@ import pathlib
 import sys
 from datetime import datetime
 import xml.etree.ElementTree as ET
-import shutil
 from pathlib import Path
 import hashlib
-from datetime import date
 import re
-
 
 XML_CTYPES = {
     "application/xml",
@@ -21,49 +18,44 @@ XML_CTYPES = {
     "application/atom+xml",
 }
 
+
+def app_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).parent
+    try:
+        return Path(__file__).resolve().parent
+    except NameError:
+        return Path.cwd()
+
+
 def safe_filename(name: str, default: str = "file.xml") -> str:
     if not name:
         return default
-
-    # kontrolni karakteri (\r, \n, \t, itd.)
     name = re.sub(r"[\x00-\x1f\x7f]+", " ", name)
-
-    #zabranjeni znakovi
     name = re.sub(r'[<>:"/\\|?*]+', "_", name)
-
-    # skupi razmake
-    name = re.sub(r"\s+", " ", name).strip()
-
-    #tačka/razma
-    name = name.strip(". ").strip()
-
-    #limit dužine
+    name = re.sub(r"\s+", " ", name).strip().strip(". ").strip()
     if len(name) > 150:
         name = name[:150].rstrip()
-
     return name or default
 
 
-
 def imap_date(dt: datetime) -> str:
-    return dt.strftime("%d-%b-%Y")  # 25-Jan-2026
+    return dt.strftime("%d-%b-%Y")
 
 
 def imap_or_from(addresses):
-
     if not addresses:
         return None
     terms = [f'FROM "{a}"' for a in addresses]
     expr = terms[0]
     for t in terms[1:]:
-        expr = f'OR {expr} {t}'
+        expr = f"OR {expr} {t}"
     return expr
-
-
 
 
 def state_path() -> Path:
     return app_dir() / "downloaded.json"
+
 
 def load_state() -> set:
     p = state_path()
@@ -74,264 +66,183 @@ def load_state() -> set:
             return set()
     return set()
 
+
 def save_state(state: set) -> None:
     state_path().write_text(json.dumps(sorted(state), ensure_ascii=False, indent=2), encoding="utf-8")
 
-def file_key(msg, fname: str, content: bytes) -> str:
-    """
 
-    """
+def file_key(msg, fname: str, content: bytes) -> str:
     mid = (msg.get("Message-ID") or "").strip()
     name = (fname or "no_name").strip().lower()
     h = hashlib.sha256(content).hexdigest()
     return f"{mid}|{name}|{h}"
 
-def app_dir() -> Path:
-    if getattr(sys, 'frozen', False):
-        return Path(sys.executable).parent
-    try:
-        return Path(__file__).resolve().parent
-    except NameError:
-        # fallback
-        return Path.cwd()
+
 def is_html_bytes(b: bytes) -> bool:
     if not b:
         return False
     s = b.lstrip().lower()
-    # tipični HTML
     return s.startswith(b"<!doctype html") or s.startswith(b"<html")
 
-def try_parse_xml(b: bytes) -> bool:
-    if not b:
-        return False
-    # guard protiv html-a
-    if is_html_bytes(b):
-        return False
 
+def try_parse_xml(b: bytes) -> bool:
+    if not b or is_html_bytes(b):
+        return False
     try:
-        ET.fromstring(b.decode("utf-8"))
+        ET.fromstring(b)
         return True
     except Exception:
         return False
 
-
-def load_config():
-    base = app_dir()
-    cfg_path = base / "config.json"
-    if cfg_path.exists():
-        with cfg_path.open("r", encoding="utf-8") as f:
-            return json.load(f)
-
-    # ako nema config.json
-    tmpl = base / "config_template.json"
-    if tmpl.exists():
-        shutil.copy(tmpl, cfg_path)
-        print("Prvi start: kreiran je config.json. Otvori ga i popuni svoje podatke.")
-    else:
-        print("Nema config.json. Napravi ga pored exe-a.")
-    sys.exit(0)
 
 def dec(s):
     if not s:
         return ""
     parts = decode_header(s)
     out = ""
-    for p,enc in parts:
-        out+=(p.decode(enc or "utf-8",errors="ignore")if isinstance(p,bytes)else p)
+    for p, enc in parts:
+        out += p.decode(enc or "utf-8", errors="ignore") if isinstance(p, bytes) else p
     return out
 
 
-def ensure_unique(dest:pathlib.Path):
+def ensure_unique(dest: pathlib.Path):
     i = 1
     orig = dest
     while dest.exists():
         dest = orig.with_name(f"{orig.stem} ({i}){orig.suffix}")
-        i+=1
+        i += 1
     return dest
 
-def looks_like_xml_bytes(b: bytes) -> bool:
 
-    if not b:
-        return False
-    s = b.lstrip()
-    if not (s.startswith(b'<?xml') or s.startswith(b'<')):
-        return False
-    try:
-        ET.fromstring(b.decode('utf-8', errors='replace'))
-        return True
-    except Exception:
-        return False
-
-
-
-
-def main():
-    cfg = load_config()
-    base_dir = app_dir()  # <— radi i u .exe i u .py
-
-    save_root = pathlib.Path(cfg.get("SAVE_DIR", "./xml-downloads"))
+def run_download(cfg: dict, log=print):
+    base_dir = app_dir()
+    save_root = pathlib.Path(cfg.get("SAVE_DIR", "xml"))
     downloaded = load_state()
 
     if not save_root.is_absolute():
         save_root = base_dir / save_root
     save_root.mkdir(parents=True, exist_ok=True)
 
-    # --- IMAP podešavanja ---
-
     ONLY_UNSEEN = bool(cfg.get("ONLY_UNSEEN", True))
     MARK_SEEN = bool(cfg.get("MARK_SEEN", True))
+    accounts = cfg.get("ACCOUNTS", [])
 
-    accounts = cfg.get("ACCOUNTS")
     if not accounts:
-        # fallback (jedan nalog)
-        accounts = [{
-            "IMAP_HOST": cfg.get("IMAP_HOST", "imap.gmail.com"),
-            "IMAP_USER": cfg.get("IMAP_USER", "<EMAIL>"),
-            "IMAP_PASS": cfg.get("IMAP_PASS", "<PASSWORD>"),
-            "IMAP_FOLDER": cfg.get("IMAP_FOLDER", "INBOX")
-        }]
+        log("Nema podešenih email naloga.")
+        return
 
-    # --- konekcija ---
     ctx = ssl.create_default_context()
+    total_saved = 0
+
     for acc in accounts:
-        IMAP_HOST = acc.get("IMAP_HOST", "imap.gmail.com")
-        IMAP_USER = acc.get("IMAP_USER", "")
-        IMAP_PASS = acc.get("IMAP_PASS", "")
-        IMAP_FOLDER = acc.get("IMAP_FOLDER", "INBOX")
+        IMAP_HOST = acc.get("IMAP_HOST", "imap.gmail.com").strip()
+        IMAP_USER = acc.get("IMAP_USER", "").strip()
+        IMAP_PASS = acc.get("IMAP_PASS", "").strip()
+        IMAP_FOLDER = acc.get("IMAP_FOLDER", "INBOX").strip() or "INBOX"
 
         if not IMAP_USER or not IMAP_PASS:
-            print("Preskacem nalog: fali IMAP_USER/IMAP_PASS")
+            log("Preskačem nalog: nedostaje email ili lozinka.")
             continue
 
-        print(f"\n=== Nalog: {IMAP_USER} | Folder: {IMAP_FOLDER} ===")
+        log(f"\n=== Nalog: {IMAP_USER} | Folder: {IMAP_FOLDER} ===")
 
-        with imaplib.IMAP4_SSL(IMAP_HOST, 993, ssl_context=ctx) as M:
-            try:
-                M.login(IMAP_USER, IMAP_PASS)
-            except imaplib.IMAP4.error as err:
-                print("Login failed", IMAP_USER, err)
-                continue
-
-            typ, _ = M.select(IMAP_FOLDER)
-            if typ != "OK":
-                print("Ne mogu da selektujem folder:", IMAP_FOLDER)
-                continue
-
-
-            from_date_str = cfg.get("FROM_DATE", "").strip()
-
-            if from_date_str:
-                from_dt = datetime.strptime(from_date_str, "%Y-%m-%d")
-            else:
-                from_dt = datetime.now()
-
-            since = imap_date(from_dt)
-
-            crit_parts = []
-            crit_parts.append(f"SINCE {since}")
-            crit_parts.append("UNSEEN" if ONLY_UNSEEN else "ALL")
-
-            search_crit = " ".join(crit_parts)
-            typ, data = M.search(None, search_crit)
-
-            if typ != "OK":
-                print("Greška pri pretrazi poruka")
-                continue  # <-- ne return
-
-            ids = data[0].split()
-            if not ids:
-                print("Nema poruka za preuzimanje")
-                continue  # <-- ne return
-
-            saved = 0
-            for mid in ids:
-                typ, raw = M.fetch(mid, "(RFC822)")
-                if typ != "OK" or not raw or raw[0] is None:
+        try:
+            with imaplib.IMAP4_SSL(IMAP_HOST, 993, ssl_context=ctx) as M:
+                try:
+                    M.login(IMAP_USER, IMAP_PASS)
+                except imaplib.IMAP4.error as err:
+                    log(f"Greška pri prijavi ({IMAP_USER}): {err}")
                     continue
 
-                msg = email.message_from_bytes(raw[0][1])
-                subj = dec(msg.get("Subject"))
-                from_ = dec(msg.get("From"))
-                print("— Poruka — From:", from_, "| Subject:", subj)
+                typ, _ = M.select(IMAP_FOLDER)
+                if typ != "OK":
+                    log(f"Ne mogu da otvorim folder: {IMAP_FOLDER}")
+                    continue
 
+                from_date_str = cfg.get("FROM_DATE", "").strip()
+                try:
+                    from_dt = datetime.strptime(from_date_str, "%Y-%m-%d") if from_date_str else datetime.now()
+                except ValueError:
+                    log(f"Neispravan format datuma '{from_date_str}', koristim današnji datum.")
+                    from_dt = datetime.now()
+
+                since = imap_date(from_dt)
                 allowed = [a.strip().lower() for a in acc.get("ALLOWED_SENDERS", []) if a.strip()]
-                if allowed:
-                    from_lower = from_.lower()
-                    if not any(a in from_lower for a in allowed):
+
+                crit_parts = [f"SINCE {since}", "UNSEEN" if ONLY_UNSEEN else "ALL"]
+                from_expr = imap_or_from(allowed)
+                if from_expr:
+                    crit_parts.append(from_expr)
+
+                typ, data = M.search(None, " ".join(crit_parts))
+                if typ != "OK":
+                    log("Greška pri pretrazi poruka.")
+                    continue
+
+                ids = data[0].split()
+                if not ids:
+                    log("Nema novih poruka za preuzimanje.")
+                    continue
+
+                saved = 0
+                for mid in ids:
+                    typ, raw = M.fetch(mid, "(BODY.PEEK[])")
+                    if typ != "OK" or not raw or raw[0] is None:
                         continue
 
-                part_idx = 0
-                for part in msg.walk():
-                    part_idx += 1
-                    if part.is_multipart():
+                    msg = email.message_from_bytes(raw[0][1])
+                    subj = dec(msg.get("Subject"))
+                    from_ = dec(msg.get("From"))
+
+                    if allowed and not any(a in from_.lower() for a in allowed):
                         continue
 
-                    ctype = (part.get_content_type() or "").lower()
-                    fname = dec(part.get_filename()) or ""
-                    content = part.get_payload(decode=True) or b""
-                    if not content:
-                        continue
+                    log(f"— Poruka: {subj} ({from_})")
+                    msg_saved_count = 0
+                    part_idx = 0
 
-                    if fname and fname.lower().endswith(".xml"):
-                        safe_name = safe_filename(fname, "file.xml")
-                        k = file_key(msg, safe_name, content)
-                        if k in downloaded:
+                    for part in msg.walk():
+                        part_idx += 1
+                        if part.is_multipart():
                             continue
 
-                        dest = ensure_unique(save_root / safe_name)
-                        with open(dest, "wb") as f:
-                            f.write(content)
-
-                        downloaded.add(k)
-                        save_state(downloaded)
-                        print(f"Saved: {dest.resolve()}  [fname]")
-                        saved += 1
-                        continue
-
-                    if fname and not fname.lower().endswith(".xml") and try_parse_xml(content):
-                        safe_name = safe_filename(fname, "file") + ".xml"
-                        k = file_key(msg, safe_name, content)
-                        if k in downloaded:
+                        ctype = (part.get_content_type() or "").lower()
+                        fname = dec(part.get_filename()) or ""
+                        content = part.get_payload(decode=True) or b""
+                        if not content:
                             continue
 
-                        dest = ensure_unique(save_root / safe_name)
-                        with open(dest, "wb") as f:
-                            f.write(content)
+                        target_name = None
+                        if fname and fname.lower().endswith(".xml"):
+                            target_name = safe_filename(fname, "file.xml")
+                        elif fname and not fname.lower().endswith(".xml") and try_parse_xml(content):
+                            target_name = safe_filename(fname, "file") + ".xml"
+                        elif (not fname) and (ctype in XML_CTYPES) and try_parse_xml(content):
+                            base = (subj or "message").strip()
+                            safe = "".join(ch for ch in base if ch.isalnum() or ch in (" ", "_", "-")).strip()[:40] or "message"
+                            target_name = f"{safe}_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{part_idx}.xml"
 
-                        downloaded.add(k)
-                        save_state(downloaded)
-                        print(f"Saved: {dest.resolve()}  [no-ext xml]")
-                        saved += 1
-                        continue
+                        if target_name:
+                            k = file_key(msg, target_name, content)
+                            if k in downloaded:
+                                continue
 
-                    if (not fname) and (ctype in XML_CTYPES) and try_parse_xml(content):
-                        base = (subj or "message").strip()
-                        safe = "".join(ch for ch in base if ch.isalnum() or ch in (" ", "_", "-")).strip()[
-                               :40] or "message"
-                        genname = f"{safe}_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{part_idx}.xml"
+                            dest = ensure_unique(save_root / target_name)
+                            dest.write_bytes(content)
 
-                        k = file_key(msg, genname, content)
-                        if k in downloaded:
-                            continue
+                            downloaded.add(k)
+                            save_state(downloaded)
+                            log(f"  ✔ Sačuvano: {dest.name}")
+                            saved += 1
+                            msg_saved_count += 1
 
-                        dest = ensure_unique(save_root / genname)
-                        with open(dest, "wb") as f:
-                            f.write(content)
+                    if MARK_SEEN and msg_saved_count > 0:
+                        M.store(mid, "+FLAGS", r"(\Seen)")
 
-                        downloaded.add(k)
-                        save_state(downloaded)
-                        print(f"Saved: {dest.resolve()}  [ctype={ctype}]")
-                        saved += 1
-                        continue
+                log(f"Završeno za {IMAP_USER}: sačuvano {saved} fajlova.")
+                total_saved += saved
+        except Exception as e:
+            log(f"Greška u konekciji ({IMAP_USER}): {e}")
 
-                if MARK_SEEN:
-                    M.store(mid, "+FLAGS", r"(\Seen)")
-
-            print(f"Kraj. Sačuvano {saved} .xml fajlova u {save_root.resolve()}")
-            save_state(downloaded)
-
-
-
-if __name__ == "__main__":
-    main()
-
+    save_state(downloaded)
+    log(f"\nGotovo! Ukupno sačuvano: {total_saved} XML fajlova u '{save_root.resolve()}'.")
